@@ -1,55 +1,29 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include "DeviceConfig.h"
 #include "WifiModule.h"
-#include "secrets.h"
 
-void WifiModule::beginStation()
-{
-    WiFi.mode(WIFI_STA);
-}
-
-bool WifiModule::connect(const char *ssid, const char *password, uint32_t timeoutMs)
-{
-    WiFi.begin(ssid, password);
-
-    unsigned long start = millis();
-    while (WiFi.status() != WL_CONNECTED && (millis() - start) < timeoutMs)
-    {
-        delay(100);
-    }
-    return WiFi.status() == WL_CONNECTED;
-}
-
-bool WifiModule::isConnected() const
-{
-    return WiFi.status() == WL_CONNECTED;
-}
-
-IPAddress WifiModule::localIP() const
-{
-    return WiFi.localIP();
-}
-
-int WifiModule::httpGet(const String &url, String &payloadOut, uint32_t timeoutMs)
-{
-    if (!isConnected())
-        return -1; // not connected
-
-    WiFiClient client; // For HTTPS, switch to WiFiClientSecure and set fingerprints/validation
-    HTTPClient http;
-
-    http.setTimeout(timeoutMs);
-    if (!http.begin(client, url))
-    {
-        return -2; // begin failed
-    }
-
-    int httpCode = http.GET();
-    if (httpCode > 0)
-    {
-        if (httpCode == HTTP_CODE_OK)
-        {
-            payloadOut = http.getString();
+WifiModule::Connection WifiModule::connect(bool (*progress)()) {
+    if (WiFi.status() == WL_CONNECTED) return Connection::Connected;
+    // Avoid rewriting Wi-Fi settings on every button wake.
+    WiFi.persistent(false);
+    if (!WiFi.mode(WIFI_STA)) return Connection::Failed;
+    WiFi.setAutoReconnect(false);
+    if (WiFi.getSleep() != WIFI_PS_NONE && !WiFi.setSleep(false)) Serial.println("[WIFI] modem sleep still enabled");
+    const uint32_t start = millis();
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    while (WiFi.status() != WL_CONNECTED) {
+        const bool cancelled = !progress();
+        if (cancelled || millis() - start >= 12000) {
+            WiFi.disconnect();
+            return cancelled ? Connection::Cancelled : Connection::Failed;
         }
+        delay(25);
     }
-    http.end();
-    return httpCode; // Could be 200.., or negative error from HTTPClient
+    Serial.printf("[WIFI] connected in %lu ms, RSSI %d dBm\n", millis() - start, WiFi.RSSI());
+    return Connection::Connected;
+}
+
+void WifiModule::disconnect() {
+    WiFi.disconnect(true, false);
 }
